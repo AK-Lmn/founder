@@ -1,5 +1,6 @@
 import {call, money, nJobs, SPEND_LABEL} from './client.js';
 import {useBusiness} from './useBusiness.js';
+import EdgePanel from './EdgePanel.jsx';
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Card} from '@astryxdesign/core/Card';
@@ -11,6 +12,10 @@ import {Text, Heading} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {TextArea} from '@astryxdesign/core/TextArea';
 import {ProgressBar} from '@astryxdesign/core/ProgressBar';
+import {Grid} from '@astryxdesign/core/Grid';
+import {Table} from '@astryxdesign/core/Table';
+import {Selector} from '@astryxdesign/core/Selector';
+import {MoreMenu} from '@astryxdesign/core/MoreMenu';
 import {StatusDot} from '@astryxdesign/core/StatusDot';
 import {EmptyState} from '@astryxdesign/core/EmptyState';
 import {Markdown} from '@astryxdesign/core/Markdown';
@@ -31,7 +36,7 @@ import {
   ArrowDownTrayIcon, ArrowRightIcon, ArrowUpIcon, BanknotesIcon, BoltIcon, BuildingStorefrontIcon, ChartBarIcon, ChatBubbleLeftRightIcon, CheckCircleIcon,
   CheckIcon, ClipboardDocumentListIcon, ClockIcon, EnvelopeIcon, ExclamationTriangleIcon, GlobeAltIcon, LightBulbIcon, LockClosedIcon, PlayIcon,
   PlusIcon, ShieldCheckIcon, SparklesIcon, StopIcon, TrashIcon, XMarkIcon, EllipsisHorizontalIcon, MagnifyingGlassIcon, PencilSquareIcon,
-  ClipboardIcon, ChatBubbleOvalLeftIcon, ArrowsPointingOutIcon, InformationCircleIcon,
+  ClipboardIcon, InboxIcon, ChatBubbleOvalLeftIcon, ArrowsPointingOutIcon, InformationCircleIcon,
 } from '@heroicons/react/24/outline';
 
 // founder.flisk.si cabinet. Founder drafts and proposes; the owner approves every task and every dollar.
@@ -225,24 +230,39 @@ function Website({d, big}) {
 }
 
 // Bottom panel: collapsed to a thin bar; drag it up (or click) to see visits as a heatmap, 12 weeks by weekday.
-function VisitsPanel({d}) {
-  const [h, setH] = useState(34), drag = useRef(null);
+// The A/B test: version B of the page's words, shown to half the visitors. Free; nothing is sent.
+function Experiment({d, reload, say}) {
+  const ex = d.experiment, running = ex?.running, [f, setF] = useState({headline: '', sub: '', cta: ''}), [busy, setBusy] = useState(false);
+  const go = async (path, method, body, ok) => { setBusy(true); try { await call('/api/businesses/' + d.business.id + path, method, body); say(ok); await reload(); } catch (x) { say(x.message); } finally { setBusy(false); } };
+  const rate = (c) => (c.visits ? Math.round(1000 * c.signups / c.visits) / 10 + '%' : '–');
+  if (running) return <Card variant="muted"><VStack gap={2}>
+    <Heading level={4} accessibilityLevel={2}>A/B test running</Heading>
+    <Table data={[{v: 'A (your page now)', ...ex.a_counts}, {v: 'B: ' + (ex.b.headline || ex.b.cta || ex.b.sub), ...ex.b_counts}]} idKey="v"
+      columns={[{key: 'v', header: 'Version'}, {key: 'visits', header: 'Opens'}, {key: 'signups', header: 'Emails'}, {key: 'r', header: 'Rate', renderCell: (x) => rate(x)}]} />
+    <Text type="supporting" color="secondary">Visitors are split by chance with no cookie, so one person can see both. Wait for a good number of opens before you choose.</Text>
+    <HStack gap={2}><Button label="Use version B" size="sm" variant="primary" isDisabled={busy} onClick={() => go('/experiment', 'DELETE', {winner: 'b'}, 'Version B is now your page')} />
+      <Button label="Keep version A" size="sm" variant="ghost" isDisabled={busy} onClick={() => go('/experiment', 'DELETE', {winner: 'a'}, 'Test ended. Your page stays as it was')} /></HStack>
+  </VStack></Card>;
+  return <Card variant="muted"><VStack gap={2}>
+    <Heading level={4} accessibilityLevel={2}>Try another headline</Heading>
+    {!d.site?.published ? <Text type="supporting" color="secondary">Put your web page online first, then you can test a second version.</Text> : <>
+      <TextInput label="Headline B" value={f.headline} onChange={(v) => setF({...f, headline: v})} placeholder={d.draft?.headline || ''} />
+      <TextInput label="Button B" value={f.cta} onChange={(v) => setF({...f, cta: v})} placeholder={d.draft?.cta || ''} />
+      <Button label="Start the test" size="sm" variant="primary" isDisabled={busy || (!f.headline && !f.cta)} onClick={() => go('/experiment', 'POST', f, 'Test started: half the visitors see version B')} />
+      {ex?.winner && <Text type="supporting" color="secondary">Last test: version {ex.winner.toUpperCase()} won.</Text>}</>}
+  </VStack></Card>;
+}
+
+function VisitsPanel({d, reload, say}) {
   const site = d.site || {days: []}, by = Object.fromEntries((site.days || []).map((x) => [x.day, x.n]));
   const max = Math.max(1, ...Object.values(by)), today = new Date(); today.setUTCHours(0, 0, 0, 0);
   const wd = (today.getUTCDay() + 6) % 7, start = today.getTime() - (11 * 7 + wd) * 864e5, weeks = [];
   for (let w = 0; w < 12; w++) weeks.push(Array.from({length: 7}, (_, k) => { const t = start + (w * 7 + k) * 864e5, key = new Date(t).toISOString().slice(0, 10); return {key, n: by[key] || 0, future: t > today.getTime()}; }));
   const best = Object.entries(by).sort((a, b) => b[1] - a[1])[0];
-  const down = (e) => { drag.current = {y: e.clientY, h, moved: false}; e.currentTarget.setPointerCapture(e.pointerId); };
-  const move = (e) => { const g = drag.current; if (!g) return; const dy = g.y - e.clientY; if (Math.abs(dy) > 3) g.moved = true; setH(Math.min(Math.round(innerHeight * 0.6), Math.max(34, g.h + dy))); };
-  const up = () => { const g = drag.current; drag.current = null; if (g && !g.moved) setH((x) => (x > 40 ? 34 : 260)); };
   return (
-    <section className="visits-panel" style={{height: h}} aria-label="Visitors">
-      <div className="vp-bar" role="button" tabIndex={0} aria-expanded={h > 40} onPointerDown={down} onPointerMove={move} onPointerUp={up}
-        onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), setH((x) => (x > 40 ? 34 : 260)))}>
-        <span className="vp-grip" /> <b>Visitors</b> <span>{site.visits_week || 0} this week · {site.visits_total || 0} in total · {(site.signups || []).length} left their email</span>
-        <em>{h > 40 ? 'drag down or click to close' : 'drag up or click to see the map'}</em>
-      </div>
-      {h > 40 && <div className="vp-body">
+    <EdgePanel edge="bottom" title="Visitors"
+      summary={`${site.visits_week || 0} this week · ${site.visits_total || 0} in total · ${(site.signups || []).length} left their email`}>
+      <div className="vp-body">
         <div className="heat" role="img" aria-label="Visits per day over the last 12 weeks">
           <div className="heat-days">{['Mon', '', 'Wed', '', 'Fri', '', 'Sun'].map((x, i) => <span key={i}>{x}</span>)}</div>
           {weeks.map((col, i) => <div key={i} className="heat-col">{col.map((c) => <Tooltip key={c.key} content={`${c.key}: ${c.n} visit${c.n === 1 ? '' : 's'}`}><span className={'cell' + (c.future ? ' future' : '')} style={{'--v': c.n ? 0.2 + 0.8 * c.n / max : 0}} /></Tooltip>)}</div>)}
@@ -252,8 +272,96 @@ function VisitsPanel({d}) {
           <dt>Web page</dt><dd>{site.published ? 'online' : 'not online yet'}</dd>
           <dt>Counted how</dt><dd><em>page opens per day, no cookies, no personal data</em></dd>
         </dl>
-      </div>}
-    </section>
+        <div style={{minWidth: 300, maxWidth: 420}}><Experiment d={d} reload={reload} say={say} /></div>
+      </div>
+    </EdgePanel>
+  );
+}
+
+// The morning report: what happened in the last day and what needs you, worked out from what the page already loaded. Not sent by email (mail is not connected).
+function Report({d}) {
+  const since = Date.now() - 864e5, work = d.work || [];
+  const done = work.filter((w) => w.status === 'done' && w.finished > since), failed = work.filter((w) => w.status === 'failed' && w.finished > since);
+  const waiting = work.filter((w) => w.status === 'proposed'), night = waiting.filter((w) => w.source === 'night');
+  const emails = (d.site?.signups || []).filter((x) => x.at > since).length;
+  const yday = new Date(Date.now() - 864e5).toISOString().slice(0, 10), visits = ((d.site?.days || []).find((x) => x.day === yday) || {}).n || 0;
+  const ex = d.experiment?.running ? d.experiment : null;
+  const lines = [
+    `${done.length} ${done.length === 1 ? 'job' : 'jobs'} done${failed.length ? `, ${failed.length} did not work` : ''} in the last day.`,
+    `${emails} new ${emails === 1 ? 'email' : 'emails'} and ${visits} ${visits === 1 ? 'visit' : 'visits'} yesterday.`,
+    waiting.length ? `${nJobs(waiting.length)} waiting for your yes${night.length ? `, ${night.length} thought up overnight` : ''}.` : 'Nothing is waiting for your yes.',
+    ex ? `A/B test running: version A ${ex.a_counts.signups} sign-ups, version B ${ex.b_counts.signups}.` : '',
+  ].filter(Boolean);
+  return <Card variant="muted"><VStack gap={1}><Heading level={4} accessibilityLevel={2}>Since yesterday</Heading>{lines.map((l) => <Text key={l} type="supporting">{l}</Text>)}</VStack></Card>;
+}
+
+// Top monitor: the money. Astryx Grid of Cards, each with a ProgressBar, like the Astryx dashboard template.
+function FinancePanel({d}) {
+  const spent = Math.max(0, Object.values(d.spent).reduce((a, c) => a + c, 0)), limit = Object.values(d.caps).reduce((a, c) => a + c, 0);
+  const waiting = d.work.filter((w) => w.status === 'proposed'), ask = waiting.reduce((a, w) => a + w.cost_usd, 0);
+  const tile = (label, value, note, bar) => <Card key={label}><VStack gap={1}>
+    <Text type="supporting" color="secondary">{label}</Text><Heading level={2} accessibilityLevel={3}>{value}</Heading>
+    {bar === undefined ? <Text type="supporting" color="secondary">{note}</Text> : <ProgressBar label={label} isLabelHidden value={bar} hasValueLabel={false} />}
+    {bar !== undefined && <Text type="supporting" color="secondary">{note}</Text>}
+  </VStack></Card>;
+  return (
+    <EdgePanel edge="top" title="Finances" summary={`${money(d.revenue || 0)} in · ${money(spent)} spent of ${money(limit)} this month`}>
+      <div style={{padding: 12}}><VStack gap={3}>
+      <Report d={d} />
+      <Grid columns={{minWidth: 200}} gap={3}>
+        {tile('Money in', money(d.revenue || 0), d.revenue ? 'this month' : 'no sales yet')}
+        {tile('Waiting for your yes', money(ask), nJobs(waiting.length))}
+        {tile('Spent in total', money(spent), `of ${money(limit)} limit`, limit ? Math.min(100, Math.round(100 * spent / limit)) : 0)}
+        {Object.keys(SPEND_LABEL).map((k) => { const sp = Math.max(0, d.spent[k] || 0), cap = d.caps[k] || 0;
+          return tile(SPEND_LABEL[k], money(sp), `of ${money(cap)} limit`, cap ? Math.min(100, Math.round(100 * sp / cap)) : 0); })}
+      </Grid></VStack></div>
+    </EdgePanel>
+  );
+}
+
+// Left monitor: what goes INTO the assistant. The Astryx kanban template: muted Card lanes, StatusDot headers, cards with a MoreMenu to move them.
+// Each kind of job is done by a role, like a small team: the Jobs lanes can be filtered by it.
+const ROLE = {engineering: 'Builder', research: 'Researcher', growth: 'Growth', ops: 'Operations'};
+const LANES = [['Needs your answer', 'warning', ['proposed'], InboxIcon], ['You said yes', 'accent', ['approved', 'running'], PlayIcon], ['Done', 'success', ['done', 'failed'], CheckCircleIcon]];
+function KanbanPanel({d, act}) {
+  const [role, setRole] = useState('all');
+  const mine = (w) => role === 'all' || w.kind === role;
+  const yes = (w) => act('/api/work/' + w.id + '/approve', 'POST', {hash: w.hash}, 'You said yes to “' + w.title + '”');
+  const no = (w) => act('/api/work/' + w.id + '/reject', 'POST', {}, 'You said no to “' + w.title + '”');
+  const n = (st) => d.work.filter((w) => st.includes(w.status)).length;
+  return (
+    <EdgePanel edge="left" title="Jobs" summary={`${n(['proposed'])} waiting · ${n(['approved', 'running'])} queued · ${n(['done'])} done`}>
+      <VStack gap={3} style={{padding: 12}}>
+        <Selector label="Who does the job" isLabelHidden value={role} onChange={setRole} options={[{value: 'all', label: 'Everyone'}, ...Object.entries(ROLE).map(([value, label]) => ({value, label}))]} />
+        {LANES.map(([name, variant, st, I]) => { const items = d.work.filter((w) => st.includes(w.status) && mine(w)).sort((x, y) => x.created - y.created);
+          return <Card key={name} variant="muted" padding={2}><VStack gap={2}>
+            <HStack hAlign="between" vAlign="center"><HStack gap={2} vAlign="center"><StatusDot variant={variant} label={name} /><Heading level={4} accessibilityLevel={2}>{name}</Heading></HStack><Text type="supporting" color="secondary" hasTabularNumbers>{items.length}</Text></HStack>
+            {items.length === 0 && <EmptyState isCompact icon={<Icon icon={I} size="lg" color="secondary" />} title="Nothing here" />}
+            {items.map((w) => <Card key={w.id} padding={3}><VStack gap={2}>
+              <HStack hAlign="between" vAlign="start"><HStack gap={1} wrap="wrap"><Badge label={ROLE[w.kind] || w.kind} /><Badge label={money(w.cost_usd)} />{w.source === 'night' && <Badge label="Overnight idea" variant="blue" />}{w.status === 'failed' && <Badge label="Did not work" variant="red" />}{w.status === 'running' && <Badge label="Working…" variant="blue" />}</HStack>
+                {w.status === 'proposed' && <MoreMenu label="Job actions" size="sm" items={[{label: 'Yes, do this', onClick: () => yes(w)}, {label: 'No, skip it', onClick: () => no(w)}]} />}</HStack>
+              <Heading level={4} accessibilityLevel={3}>{w.title}</Heading>
+              {w.status === 'proposed' && <HStack gap={2}><Button label="Yes" size="sm" variant="primary" onClick={() => yes(w)} /><Button label="No" size="sm" variant="ghost" onClick={() => no(w)} /></HStack>}
+            </VStack></Card>)}
+          </VStack></Card>; })}
+      </VStack>
+    </EdgePanel>
+  );
+}
+
+// Right monitor: what comes back OUT. Replies from real people in an Astryx Table. Social comments need the posting connection, which is not built yet.
+function PeoplePanel({d}) {
+  const mails = (d.site?.signups || []).slice(0, 12);
+  return (
+    <EdgePanel edge="right" title="People" summary={`${(d.site?.signups || []).length} replies · social not connected`}>
+      <VStack gap={3} style={{padding: 12}}>
+        <Heading level={4} accessibilityLevel={2}>Left their email</Heading>
+        {mails.length ? <Table data={mails} idKey="email" columns={[{key: 'email', header: 'Email'}, {key: 'at', header: 'When', renderCell: (x) => ago(x.at)}]} />
+          : <EmptyState isCompact icon={<Icon icon={EnvelopeIcon} size="lg" color="secondary" />} title="Nobody yet" description="When visitors leave their email on your page, it shows here." />}
+        <Heading level={4} accessibilityLevel={2}>Mentions and comments</Heading>
+        <EmptyState isCompact icon={<Icon icon={ChatBubbleLeftRightIcon} size="lg" color="secondary" />} title="Coming soon" description="Facebook, Instagram and X are not connected yet, so nothing is shown instead of made-up comments." />
+      </VStack>
+    </EdgePanel>
   );
 }
 
@@ -429,6 +537,10 @@ function Business({id, onChange, onDeleted, businesses, go}) {
         <DropdownMenu button={{label: 'More', variant: 'ghost', size: 'sm', isIconOnly: true, icon: <Icon icon={EllipsisHorizontalIcon} size="sm" />}} items={menu} alignment="end" />
       </header>
       {/* Live strip: the last things that happened, like a log. Everything here is real and kept. */}
+      <div className="stage">
+      <FinancePanel d={d} />
+      <div className="stage-mid">
+      <KanbanPanel d={d} act={act} />
       <div className="board">
         <section className="col">
           <div className="sec-h"><h3>Your assistant</h3></div>
@@ -505,7 +617,10 @@ function Business({id, onChange, onDeleted, businesses, go}) {
         </section>
         <aside className="board-chat"><iframe ref={chatRef} className="chat-frame" title="Chat with your assistant" src={CHAT_ORIGIN + '/embed'} allow="clipboard-write; microphone" /></aside>
       </div>
-      <VisitsPanel d={d} />
+      <PeoplePanel d={d} />
+      </div>
+      <VisitsPanel d={d} reload={load} say={say} />
+      </div>
       <Drawer isOpen={!!doc} onOpenChange={(o) => !o && setDoc(null)} label={doc?.title || 'Document'} side="end" width={640}>
         <DrawerHeader title={doc?.title || ''} onOpenChange={(o) => !o && setDoc(null)} hasDivider
           endContent={<Button label="Copy" size="sm" variant="ghost" icon={ic(ClipboardIcon)} onClick={() => { navigator.clipboard?.writeText(doc?.body || ''); say('Copied'); }} />} />
