@@ -1,6 +1,7 @@
 // founder.flisk.si: the private cabinet. Sign-in through login.flisk.si, data in D1, the page built from web/ with Astryx.
 import { authRoute, session } from './auth.js';
-import { api, json } from './api.js';
+import { api, apiError, json } from './api.js';
+import { OPENAPI } from './openapi.js';
 import { landingHtml, PREVIEW_HEADERS } from './preview.js';
 import { APP_CSS_PATH, APP_JS_PATH, appAsset } from './app.js';
 import { hasSite, siteRoute, siteTarget } from './site.js';
@@ -16,7 +17,7 @@ const FAVICON_HEADERS = { 'content-type': 'image/svg+xml', 'cache-control': 'pub
 
 export const shell = (signedIn) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><script defer data-domain="founder.flisk.si" src="https://flisk.sh/a.js"></script>
 <title>Founder · Flisk</title><meta name="description" content="A private cabinet that runs a small app business. Nothing spends, sends or ships without your approval.">
-<meta name="robots" content="${signedIn ? 'noindex, nofollow' : 'index, follow'}"><link rel="icon" href="${'data:image/svg+xml,' + encodeURIComponent(FAVICON)}"><link rel="stylesheet" href="${APP_CSS_PATH}"></head><body>
+<meta name="robots" content="${signedIn ? 'noindex, nofollow' : 'index, follow'}"><link rel="icon" href="${'data:image/svg+xml,' + encodeURIComponent(FAVICON)}"><link rel="service-desc" type="application/openapi+json" href="/openapi.json"><link rel="stylesheet" href="${APP_CSS_PATH}"></head><body>
 <script src="https://flisk.si/assets/bar.js" data-product="Founder" data-icon="founder" data-accent="#2563eb" data-siblings="Grow,Chat,Fleet" defer></script>
 <div id="root"></div><script type="module" src="${APP_JS_PATH}"></script></body></html>`;
 const html = (body) => new Response(body, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
@@ -34,7 +35,7 @@ export default {
     const res = await route(req, env, url, p).catch((e) => {
       // Logged so `wrangler tail` shows why; the visitor only gets a plain error. No request data (cookies, bodies) is logged.
       console.error('server_error', req.method, p, e?.stack || String(e));
-      return json(500, { error: 'server_error' });
+      return apiError(500, 'server_error');
     });
     return withSecure(res);
   },
@@ -50,8 +51,10 @@ async function route(req, env, url, p) {
   const a = await authRoute(req, env, url); if (a) return a;
   if (p === '/favicon.ico') return new Response(FAVICON, { headers: FAVICON_HEADERS });
   if (p === '/robots.txt') return new Response('User-agent: *\nAllow: /$\nDisallow: /app\nDisallow: /api/\nDisallow: /auth/\n', { headers: { 'content-type': 'text/plain' } });
+  // The machine-readable API description (only routes that exist; see test/openapi.test.js).
+  if (p === '/openapi.json' && req.method === 'GET') return json(200, OPENAPI);
   const me = await session(req, env);
-  if (p.startsWith('/api/')) return me ? api(req, env, url, me) : json(401, { error: 'sign_in' });
+  if (p.startsWith('/api/')) return me ? api(req, env, url, me) : apiError(401, 'sign_in');
   const pv = p.match(/^\/app\/b\/([\w-]+)\/preview$/);
   if (pv) {
     const row = me && await env.DB.prepare('SELECT b.name, d.data FROM businesses b JOIN drafts d ON d.business_id = b.id WHERE b.id = ? AND b.user_id = ?').bind(pv[1], me.id).first();
